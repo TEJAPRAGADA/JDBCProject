@@ -126,9 +126,6 @@ public class Validations {
  
     // ---------------- Account number generation ----------------
  
-    // Generates a random 12-digit account number, e.g. "AC" + 10 random digits.
-    // Uniqueness against the database is the caller's responsibility (see
-    // BankingManagementSystem.generateUniqueAccountNumber, which retries on collision).
     public static String generateAccountNumber() {
         StringBuilder sb = new StringBuilder("AC");
         for (int i = 0; i < 10; i++) {
