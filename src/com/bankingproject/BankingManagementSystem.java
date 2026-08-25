@@ -1,5 +1,6 @@
 package com.bankingproject;
  
+import java.math.BigDecimal;
 import java.sql.*;
 import java.util.Scanner;
  
@@ -21,8 +22,7 @@ public class BankingManagementSystem {
             System.out.println("6. Transaction History");
             System.out.println("7. Exit");
  
-            System.out.print("Enter the choice : ");
-            int choice = sc.nextInt();
+            int choice = Validations.readInt(sc, "Enter the choice : ");
  
             switch (choice) {
                 case 1: addCustomer(); break;
@@ -44,14 +44,9 @@ public class BankingManagementSystem {
     // ---------------- Add Customer (setup helper) ----------------
     static void addCustomer() {
  
-        System.out.print("Enter customer name: ");
-        String name = sc.next();
- 
-        System.out.print("Enter email: ");
-        String email = sc.next();
- 
-        System.out.print("Enter phone: ");
-        String phone = sc.next();
+        String name = Validations.readNonEmptyLine(sc, "Enter customer name: ");
+        String email = Validations.readEmail(sc, "Enter email: ");
+        String phone = Validations.readPhone(sc, "Enter phone: ");
  
         String sql = "INSERT INTO customers(customer_name, email, phone) VALUES (?, ?, ?)";
  
@@ -65,6 +60,8 @@ public class BankingManagementSystem {
             ps.executeUpdate();
             System.out.println("Customer added successfully....");
  
+        } catch (SQLIntegrityConstraintViolationException e) {
+            System.out.println("Could not add customer: email already in use.");
         } catch (SQLException e) {
             System.out.println("Error adding customer: " + e.getMessage());
         }
@@ -73,40 +70,43 @@ public class BankingManagementSystem {
     // ---------------- 1. Account Creation ----------------
     static void accountCreation() {
  
-        System.out.print("Enter Customer ID: ");
-        int customerId = sc.nextInt();
+        int customerId = Validations.readInt(sc, "Enter Customer ID: ");
+        String accountType = Validations.readAccountType(sc, "Enter account type (SAVINGS/CURRENT): ");
+        BigDecimal initialBalance = Validations.readAmount(sc, "Enter initial deposit amount: ");
  
-        System.out.print("Enter account number: ");
-        String accountNumber = sc.next();
- 
-        System.out.print("Enter account type (SAVINGS/CURRENT): ");
-        String accountType = sc.next();
- 
-        System.out.print("Enter initial deposit amount: ");
-        double initialBalance = sc.nextDouble();
- 
-        if (initialBalance < 0) {
+        if (!Validations.isNonNegativeAmount(initialBalance)) {
             System.out.println("Initial balance cannot be negative.");
             return;
         }
  
-        String sql =
-                "INSERT INTO accounts(customer_id, account_number, account_type, balance) " +
-                "VALUES (?, ?, ?, ?)";
+        try (Connection con = DBConnection.getConnection()) {
  
-        try (Connection con = DBConnection.getConnection();
-             PreparedStatement ps = con.prepareStatement(sql)) {
+            // Pre-check: does the customer actually exist?
+            if (!customerExists(con, customerId)) {
+                System.out.println("Account creation failed: no customer with ID " + customerId + ".");
+                return;
+            }
  
-            ps.setInt(1, customerId);
-            ps.setString(2, accountNumber);
-            ps.setString(3, accountType);
-            ps.setDouble(4, initialBalance);
+            // Generate a random account number, retrying on the rare chance of a collision.
+            String accountNumber = generateUniqueAccountNumber(con);
  
-            ps.executeUpdate();
-            System.out.println("Account created successfully....");
+            String sql =
+                    "INSERT INTO accounts(customer_id, account_number, account_type, balance) " +
+                    "VALUES (?, ?, ?, ?)";
+ 
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+ 
+                ps.setInt(1, customerId);
+                ps.setString(2, accountNumber);
+                ps.setString(3, accountType);
+                ps.setBigDecimal(4, initialBalance);
+ 
+                ps.executeUpdate();
+                System.out.println("Account created successfully. Account number: " + accountNumber);
+            }
  
         } catch (SQLIntegrityConstraintViolationException e) {
-            System.out.println("Account creation failed: customer ID invalid or account number already exists.");
+            System.out.println("Account creation failed: account number already exists.");
         } catch (SQLException e) {
             System.out.println("Database error while creating account: " + e.getMessage());
         }
@@ -115,16 +115,8 @@ public class BankingManagementSystem {
     // ---------------- 2. Deposit (Transaction) ----------------
     static void deposit() {
  
-        System.out.print("Enter Account ID: ");
-        int accountId = sc.nextInt();
- 
-        System.out.print("Enter deposit amount: ");
-        double amount = sc.nextDouble();
- 
-        if (amount <= 0) {
-            System.out.println("Deposit amount must be positive.");
-            return;
-        }
+        int accountId = Validations.readInt(sc, "Enter Account ID: ");
+        BigDecimal amount = Validations.readPositiveAmount(sc, "Enter deposit amount: ");
  
         Connection con = null;
  
@@ -132,12 +124,10 @@ public class BankingManagementSystem {
             con = DBConnection.getConnection();
             con.setAutoCommit(false);
  
-            // Update balance
             String updateSQL = "UPDATE accounts SET balance = balance + ? WHERE account_id = ?";
-            double newBalance;
  
             try (PreparedStatement ps = con.prepareStatement(updateSQL)) {
-                ps.setDouble(1, amount);
+                ps.setBigDecimal(1, amount);
                 ps.setInt(2, accountId);
  
                 int rows = ps.executeUpdate();
@@ -149,17 +139,8 @@ public class BankingManagementSystem {
                 }
             }
  
-            // Fetch new balance
-            String balanceSQL = "SELECT balance FROM accounts WHERE account_id = ?";
+            BigDecimal newBalance = getBalanceForUpdate(con, accountId);
  
-            try (PreparedStatement ps = con.prepareStatement(balanceSQL)) {
-                ps.setInt(1, accountId);
-                ResultSet rs = ps.executeQuery();
-                rs.next();
-                newBalance = rs.getDouble("balance");
-            }
- 
-            // Log transaction
             logTransaction(con, accountId, "DEPOSIT", amount, newBalance, "Cash deposit");
  
             con.commit();
@@ -178,16 +159,8 @@ public class BankingManagementSystem {
     // ---------------- 3. Withdrawal (Transaction) ----------------
     static void withdrawal() {
  
-        System.out.print("Enter Account ID: ");
-        int accountId = sc.nextInt();
- 
-        System.out.print("Enter withdrawal amount: ");
-        double amount = sc.nextDouble();
- 
-        if (amount <= 0) {
-            System.out.println("Withdrawal amount must be positive.");
-            return;
-        }
+        int accountId = Validations.readInt(sc, "Enter Account ID: ");
+        BigDecimal amount = Validations.readPositiveAmount(sc, "Enter withdrawal amount: ");
  
         Connection con = null;
  
@@ -195,33 +168,30 @@ public class BankingManagementSystem {
             con = DBConnection.getConnection();
             con.setAutoCommit(false);
  
-            // Check sufficient balance
-            double currentBalance = getBalanceForUpdate(con, accountId);
+            BigDecimal currentBalance = getBalanceForUpdate(con, accountId);
  
-            if (currentBalance < 0) {
+            if (currentBalance == null) {
                 System.out.println("Account not found.");
                 con.rollback();
                 return;
             }
  
-            if (currentBalance < amount) {
+            if (currentBalance.compareTo(amount) < 0) {
                 System.out.println("Insufficient balance. Available: " + currentBalance);
                 con.rollback();
                 return;
             }
  
-            // Deduct balance
             String updateSQL = "UPDATE accounts SET balance = balance - ? WHERE account_id = ?";
  
             try (PreparedStatement ps = con.prepareStatement(updateSQL)) {
-                ps.setDouble(1, amount);
+                ps.setBigDecimal(1, amount);
                 ps.setInt(2, accountId);
                 ps.executeUpdate();
             }
  
-            double newBalance = currentBalance - amount;
+            BigDecimal newBalance = currentBalance.subtract(amount);
  
-            // Log transaction
             logTransaction(con, accountId, "WITHDRAWAL", amount, newBalance, "Cash withdrawal");
  
             con.commit();
@@ -240,24 +210,15 @@ public class BankingManagementSystem {
     // ---------------- 4. Fund Transfer (Transaction, no deduction if transfer fails) ----------------
     static void fundTransfer() {
  
-        System.out.print("Enter Source Account ID: ");
-        int fromAccountId = sc.nextInt();
- 
-        System.out.print("Enter Destination Account ID: ");
-        int toAccountId = sc.nextInt();
+        int fromAccountId = Validations.readInt(sc, "Enter Source Account ID: ");
+        int toAccountId = Validations.readInt(sc, "Enter Destination Account ID: ");
  
         if (fromAccountId == toAccountId) {
             System.out.println("Source and destination accounts cannot be the same.");
             return;
         }
  
-        System.out.print("Enter transfer amount: ");
-        double amount = sc.nextDouble();
- 
-        if (amount <= 0) {
-            System.out.println("Transfer amount must be positive.");
-            return;
-        }
+        BigDecimal amount = Validations.readPositiveAmount(sc, "Enter transfer amount: ");
  
         Connection con = null;
  
@@ -265,25 +226,25 @@ public class BankingManagementSystem {
             con = DBConnection.getConnection();
             con.setAutoCommit(false);   // Nothing is committed until every step succeeds
  
-            // --- Step 1: Validate source account and balance ---
-            double sourceBalance = getBalanceForUpdate(con, fromAccountId);
+            // --- Step 1: Validate source account and balance (locks the row) ---
+            BigDecimal sourceBalance = getBalanceForUpdate(con, fromAccountId);
  
-            if (sourceBalance < 0) {
+            if (sourceBalance == null) {
                 System.out.println("Source account not found.");
                 con.rollback();
                 return;
             }
  
-            if (sourceBalance < amount) {
+            if (sourceBalance.compareTo(amount) < 0) {
                 System.out.println("Insufficient balance. Transfer aborted, no money deducted.");
                 con.rollback();
                 return;
             }
  
-            // --- Step 2: Validate destination account exists ---
-            double destBalance = getBalanceForUpdate(con, toAccountId);
+            // --- Step 2: Validate destination account exists (locks the row) ---
+            BigDecimal destBalance = getBalanceForUpdate(con, toAccountId);
  
-            if (destBalance < 0) {
+            if (destBalance == null) {
                 System.out.println("Destination account not found. Transfer aborted, no money deducted.");
                 con.rollback();
                 return;
@@ -293,7 +254,7 @@ public class BankingManagementSystem {
             String debitSQL = "UPDATE accounts SET balance = balance - ? WHERE account_id = ?";
  
             try (PreparedStatement ps = con.prepareStatement(debitSQL)) {
-                ps.setDouble(1, amount);
+                ps.setBigDecimal(1, amount);
                 ps.setInt(2, fromAccountId);
                 ps.executeUpdate();
             }
@@ -302,7 +263,7 @@ public class BankingManagementSystem {
             String creditSQL = "UPDATE accounts SET balance = balance + ? WHERE account_id = ?";
  
             try (PreparedStatement ps = con.prepareStatement(creditSQL)) {
-                ps.setDouble(1, amount);
+                ps.setBigDecimal(1, amount);
                 ps.setInt(2, toAccountId);
                 ps.executeUpdate();
             }
@@ -310,8 +271,8 @@ public class BankingManagementSystem {
             // If anything above throws, we jump straight to catch -> rollback,
             // so the debit in Step 3 is undone along with everything else.
  
-            double newSourceBalance = sourceBalance - amount;
-            double newDestBalance = destBalance + amount;
+            BigDecimal newSourceBalance = sourceBalance.subtract(amount);
+            BigDecimal newDestBalance = destBalance.add(amount);
  
             // --- Step 5: Log both sides of the transfer ---
             logTransaction(con, fromAccountId, "TRANSFER_OUT", amount, newSourceBalance,
@@ -342,8 +303,7 @@ public class BankingManagementSystem {
     // ---------------- 5. Transaction History ----------------
     static void transactionHistory() {
  
-        System.out.print("Enter Account ID: ");
-        int accountId = sc.nextInt();
+        int accountId = Validations.readInt(sc, "Enter Account ID: ");
  
         String sql =
                 "SELECT transaction_id, transaction_type, amount, balance_after, description, transaction_date " +
@@ -364,11 +324,11 @@ public class BankingManagementSystem {
  
             while (rs.next()) {
                 found = true;
-                System.out.printf("%-6d %-15s %-10.2f %-12.2f %-25s %-20s%n",
+                System.out.printf("%-6d %-15s %-10s %-12s %-25s %-20s%n",
                         rs.getInt("transaction_id"),
                         rs.getString("transaction_type"),
-                        rs.getDouble("amount"),
-                        rs.getDouble("balance_after"),
+                        rs.getBigDecimal("amount"),
+                        rs.getBigDecimal("balance_after"),
                         rs.getString("description"),
                         rs.getTimestamp("transaction_date"));
             }
@@ -382,25 +342,61 @@ public class BankingManagementSystem {
         }
     }
  
-    // ---------------- Helper: fetch balance, -1 if account doesn't exist ----------------
-    static double getBalanceForUpdate(Connection con, int accountId) throws SQLException {
+    // ---------------- Helper: generate a random account number guaranteed unique in the DB ----------------
+    static String generateUniqueAccountNumber(Connection con) throws SQLException {
  
-        String sql = "SELECT balance FROM accounts WHERE account_id = ?";
+        String sql = "SELECT 1 FROM accounts WHERE account_number = ?";
+ 
+        while (true) {
+            String candidate = Validations.generateAccountNumber();
+ 
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+                ps.setString(1, candidate);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return candidate; // no existing row matched — safe to use
+                    }
+                    // Extremely unlikely collision (1 in 10 billion) — loop and try again.
+                }
+            }
+        }
+    }
+ 
+    // ---------------- Helper: does this customer exist? ----------------
+    static boolean customerExists(Connection con, int customerId) throws SQLException {
+ 
+        String sql = "SELECT 1 FROM customers WHERE customer_id = ?";
+ 
+        try (PreparedStatement ps = con.prepareStatement(sql)) {
+            ps.setInt(1, customerId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+ 
+    // ---------------- Helper: fetch balance, locking the row; null if account doesn't exist ----------------
+    static BigDecimal getBalanceForUpdate(Connection con, int accountId) throws SQLException {
+ 
+        // FOR UPDATE locks the matching row until the current transaction commits/rolls back,
+        // preventing a second concurrent deposit/withdrawal/transfer on the same account
+        // from reading a stale balance in between.
+        String sql = "SELECT balance FROM accounts WHERE account_id = ? FOR UPDATE";
  
         try (PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, accountId);
-            ResultSet rs = ps.executeQuery();
- 
-            if (rs.next()) {
-                return rs.getDouble("balance");
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getBigDecimal("balance");
+                }
+                return null;
             }
-            return -1;
         }
     }
  
     // ---------------- Helper: insert a row into transactions ----------------
     static void logTransaction(Connection con, int accountId, String type,
-                                double amount, double balanceAfter, String description) throws SQLException {
+                                BigDecimal amount, BigDecimal balanceAfter, String description) throws SQLException {
  
         String sql =
                 "INSERT INTO transactions(account_id, transaction_type, amount, balance_after, description) " +
@@ -409,8 +405,8 @@ public class BankingManagementSystem {
         try (PreparedStatement ps = con.prepareStatement(sql)) {
             ps.setInt(1, accountId);
             ps.setString(2, type);
-            ps.setDouble(3, amount);
-            ps.setDouble(4, balanceAfter);
+            ps.setBigDecimal(3, amount);
+            ps.setBigDecimal(4, balanceAfter);
             ps.setString(5, description);
             ps.executeUpdate();
         }
@@ -440,4 +436,3 @@ public class BankingManagementSystem {
         }
     }
 }
- 
