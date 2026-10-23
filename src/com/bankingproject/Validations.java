@@ -5,14 +5,11 @@ import java.security.SecureRandom;
 import java.util.Scanner;
 import java.util.regex.Pattern;
  
-public class Validations {
+public class Validations { 
  
-    // Email must end in ".com" specifically (per requirement) — anything before that
-    // follows normal local-part@domain rules.
     private static final Pattern EMAIL_PATTERN =
             Pattern.compile("^[\\w.+-]+@[\\w-]+\\.com$");
  
-    // Exactly 10 digits, nothing else (no spaces, +, or dashes).
     private static final Pattern PHONE_PATTERN =
             Pattern.compile("^[0-9]{10}$");
  
